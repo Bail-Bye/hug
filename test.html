@@ -1,0 +1,246 @@
+<!DOCTYPE html>
+<html lang="fr">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0"/>
+  <title>Revenus Fonciers</title>
+  <script src="https://docs.getgrist.com/grist-plugin-api.js"></script>
+  <style>
+    body { font-family: 'Times New Roman', serif; font-size: 12px; line-height: 1.2; max-width: 980px; margin: 0 auto; padding: 20px; background: white; }
+    .page-header { text-align: center; font-size: 14px; font-weight: bold; margin-bottom: 30px; padding: 10px 0; border-bottom: 2px solid #000; }
+    .page-number { text-align: right; font-size: 10px; margin-bottom: 20px; }
+    .section { margin-bottom: 25px; }
+    .section-title { font-weight: bold; font-size: 13px; margin-bottom: 15px; padding: 5px 0; border-bottom: 1px solid #000; }
+    .references-section { background-color: #f5f5f5; padding: 15px; border: 1px solid #ccc; margin-bottom: 20px; }
+    .meta { font-size: 11px; margin-top: 10px; display: grid; grid-template-columns: repeat(4, minmax(140px, 1fr)); gap: 6px 20px; }
+    .detail-table { width: 100%; border-collapse: collapse; font-size: 11px; margin-top: 10px; }
+    .detail-table th, .detail-table td { border: 1px solid #000; padding: 6px; vertical-align: top; }
+    .detail-table th { background-color: #e0e0e0; font-weight: bold; text-align: center; }
+    .ligne-number { font-weight: bold; width: 30px; text-align: center; }
+    .ligne-description { min-width: 260px; }
+    .montant-cell { width: 120px; text-align: right; font-weight: bold; }
+    .total-row { background-color: #f0f0f0; font-weight: bold; }
+    .final-result { background-color: #ffffcc; font-weight: bold; }
+    .print-button { position: fixed; top: 10px; right: 10px; background: #007bff; color: white; border: none; padding: 10px 15px; border-radius: 5px; cursor: pointer; font-size: 12px; }
+    @media print { .print-button { display: none; } body { margin: 0; padding: 15px; } }
+    .muted { color: #555; font-style: italic; font-weight: normal; }
+    details { margin-top: 14px; }
+    pre { white-space: pre-wrap; background:#fafafa; border:1px solid #ddd; padding:8px; font-size:11px; }
+  </style>
+</head>
+<body>
+  <button class="print-button" onclick="window.print()">🖨️ Imprimer</button>
+
+  <div class="page-number">1</div>
+
+  <div class="page-header" id="page-title">Revenus fonciers</div>
+
+  <div class="section">
+    <div class="section-title">Références</div>
+    <div class="references-section">
+      <div class="meta">
+        <div><strong>ID Déclaration :</strong> <span id="meta-id-declaration"></span></div>
+        <div><strong>ID Bien :</strong> <span id="meta-id-bien"></span></div>
+        <div><strong>Année :</strong> <span id="meta-annee"></span></div>
+        <div><strong>A :</strong> <span id="meta-a"></span></div>
+      </div>
+    </div>
+  </div>
+
+  <div class="section">
+    <div class="section-title">Détails par ligne</div>
+    <table class="detail-table">
+      <thead id="table-head"></thead>
+      <tbody id="table-body"></tbody>
+    </table>
+    <div class="muted" id="table-note" style="margin-top:6px;"></div>
+  </div>
+
+  <details>
+    <summary>Debug</summary>
+    <pre id="dbg"></pre>
+  </details>
+
+  <script>
+    // -------- LIGNES et utils
+    var LIGNES = [
+      { num: '01', lib: "Loyers (ou fermages) bruts encaissés", field: "L01_Loyers_bruts" },
+      { num: '02', lib: "Total des recettes", field: "L02_Total_recettes", totalRow: true },
+      { num: '03', lib: "Frais d'administration et de gestion", field: "L03_Frais_gestion" },
+      { num: '04', lib: "Autres frais de gestion", field: "L04_Autres_frais_gestion" },
+      { num: '05', lib: "Primes d'assurances", field: "L05_Assurances" },
+      { num: '06', lib: "Dépenses de réparation, d'entretien et d'amélioration", field: "L06_Reparations" },
+      { num: '07', lib: "Charges récupérables non récupérées au départ du locataire", field: "L07_Charges_non_recuperees" },
+      { num: '08', lib: "Taxes foncières, taxes annexe", field: "L08_Taxes_foncieres" },
+      { num: '09', lib: "Provisions pour charges de copro payées", field: "L09_Charges_Copro_payees" },
+      { num: '10', lib: "Régularisation des provisions pour charges de copro", field: "L10_Charges_Copro_Regularisation" },
+      { num: '11', lib: "Déductions spécifiques", field: "L11_Deductions_specifiques" },
+      { num: '12', lib: "Total des frais et charges", field: "L12_Total_frais_charges", totalRow: true },
+      { num: '13', lib: "Intérêts d'emprunts", field: "L13_Interets_emprunts" },
+      { num: '14', lib: "Bénéfice (+) ou déficit (-)", field: "L14_Benefice_deficit", final: true }
+    ];
+
+    function fmt(v){ v = Number(v||0); return v ? new Intl.NumberFormat('fr-FR').format(v) : ''; }
+    function logDbg(msg, obj){ var el = document.getElementById('dbg'); el.textContent += "\n" + msg + (obj?(" " + JSON.stringify(obj,null,2)):""); }
+
+    // -------- État
+    var CURRENT_RECORD = null;  // ligne sélectionnée
+    var CURRENT_RECORDS = [];   // table complète si envoyée par Grist
+
+    // -------- Construction table
+    function buildHeaders(nbBiens, biens) {
+      var head = document.getElementById('table-head');
+      head.innerHTML = '';
+      var tr = document.createElement('tr');
+
+      var thEmpty = document.createElement('th'); thEmpty.textContent = ''; tr.appendChild(thEmpty);
+      var thLib = document.createElement('th'); thLib.textContent = 'Libellé'; tr.appendChild(thLib);
+      var thTotal = document.createElement('th'); thTotal.textContent = 'TOTAL'; tr.appendChild(thTotal);
+
+      for (var i=0;i<nbBiens;i++){
+        var th = document.createElement('th');
+        th.innerHTML = 'Immeuble ' + (i+1) + '<br><span class="muted">(ID_Bien: ' + (biens[i].idBien || '') + ')</span>';
+        tr.appendChild(th);
+      }
+      head.appendChild(tr);
+    }
+
+    function buildRows(pivot, biens){
+      var body = document.getElementById('table-body');
+      body.innerHTML = '';
+      var nbBiens = biens.length;
+
+      for (var r=0;r<LIGNES.length;r++){
+        var ligne = LIGNES[r];
+        var tr = document.createElement('tr');
+        if (ligne.totalRow) tr.classList.add('total-row');
+        if (ligne.final) tr.classList.add('final-result');
+
+        var tdNum = document.createElement('td'); tdNum.className = 'ligne-number'; tdNum.textContent = ligne.num; tr.appendChild(tdNum);
+        var tdLib = document.createElement('td'); tdLib.className = 'ligne-description'; tdLib.textContent = ligne.lib; tr.appendChild(tdLib);
+
+        // TOTAL
+        var total = 0;
+        if (nbBiens>0){
+          for (var i=0;i<nbBiens;i++){ total += Number(biens[i].rec[ligne.field] || 0); }
+        } else {
+          total = Number(pivot[ligne.field] || 0);
+        }
+        var tdTot = document.createElement('td'); tdTot.className = 'montant-cell'; tdTot.textContent = fmt(total); tr.appendChild(tdTot);
+
+        // Colonnes immeubles
+        for (var j=0;j<nbBiens;j++){
+          var td = document.createElement('td'); td.className = 'montant-cell';
+          td.textContent = fmt(biens[j].rec[ligne.field] || 0);
+          tr.appendChild(td);
+        }
+
+        body.appendChild(tr);
+      }
+    }
+
+    // -------- Sélection des biens de la même déclaration (si onRecords dispo)
+    function selectBiensForDeclaration(records, pivot){
+      if (!pivot) return [];
+      var decl = pivot.ID_Declaration;
+      if (decl === undefined || decl === null) return []; // pas de regroupement
+
+      // filtre
+      var same = [];
+      for (var i=0;i<records.length;i++){
+        var r = records[i];
+        if (r && r.ID_Declaration === decl) same.push(r);
+      }
+      if (!same.length) return [];
+
+      // group by ID_Bien + somme
+      var map = {};
+      for (var k=0;k<same.length;k++){
+        var rr = same[k];
+        var id = (rr.ID_Bien!==undefined && rr.ID_Bien!==null) ? rr.ID_Bien : ('BIEN_'+(Object.keys(map).length+1));
+        if (!map[id]) { map[id] = Object.assign({}, rr); }
+        else {
+          for (var m=0;m<LIGNES.length;m++){
+            var f = LIGNES[m].field;
+            map[id][f] = Number(map[id][f]||0) + Number(rr[f]||0);
+          }
+        }
+      }
+      var keys = Object.keys(map).slice(0,4);
+      var out = [];
+      for (var j=0;j<keys.length;j++){ out.push({ idBien: keys[j], rec: map[keys[j]] }); }
+      return out;
+    }
+
+    // -------- Vue principale
+    function render(){
+      var note = document.getElementById('table-note');
+      var head = document.getElementById('table-head');
+      var body = document.getElementById('table-body');
+      if (!CURRENT_RECORD){
+        head.innerHTML = '<tr><th></th><th>Libellé</th><th>TOTAL</th></tr>';
+        body.innerHTML = '';
+        for (var i=0;i<LIGNES.length;i++){
+          var tr = document.createElement('tr');
+          var td1 = document.createElement('td'); td1.className='ligne-number'; td1.textContent=LIGNES[i].num;
+          var td2 = document.createElement('td'); td2.className='ligne-description'; td2.textContent=LIGNES[i].lib;
+          var td3 = document.createElement('td'); td3.className='montant-cell'; td3.textContent='';
+          tr.appendChild(td1); tr.appendChild(td2); tr.appendChild(td3);
+          body.appendChild(tr);
+        }
+        note.textContent = "Sélectionnez une ligne dans Grist pour alimenter le widget.";
+        return;
+      }
+
+      // métadonnées
+      var annee = CURRENT_RECORD.Annee || new Date().getFullYear();
+      document.getElementById('page-title').textContent = 'Revenus fonciers ' + annee;
+      document.getElementById('meta-annee').textContent = annee;
+      document.getElementById('meta-id-declaration').textContent = (CURRENT_RECORD.ID_Declaration!=null)? CURRENT_RECORD.ID_Declaration : '';
+      document.getElementById('meta-id-bien').textContent = (CURRENT_RECORD.ID_Bien!=null)? CURRENT_RECORD.ID_Bien : '';
+      document.getElementById('meta-a').textContent = (CURRENT_RECORD.A!=null)? CURRENT_RECORD.A : '';
+
+      // si onRecords a été envoyé ET que l'ID_Declaration est défini -> immeubles + total
+      var biens = [];
+      if (CURRENT_RECORDS && CURRENT_RECORDS.length && (CURRENT_RECORD.ID_Declaration!=null)){
+        biens = selectBiensForDeclaration(CURRENT_RECORDS, CURRENT_RECORD);
+      }
+
+      buildHeaders(biens.length, biens);
+      buildRows(CURRENT_RECORD, biens);
+
+      if (biens.length>0){
+        note.textContent = "TOTAL = somme des colonnes Immeuble 1 à " + biens.length + ".";
+      } else if (CURRENT_RECORD.ID_Declaration==null){
+        note.textContent = "ID_Declaration manquant : affichage de la ligne seule (colonne TOTAL).";
+      } else if (!CURRENT_RECORDS || !CURRENT_RECORDS.length){
+        note.textContent = "Table complète non envoyée au widget : affichage de la ligne seule. (Active l'envoi du tableau pour voir Immeubles 1-4.)";
+      } else {
+        note.textContent = "Aucun autre bien trouvé pour cet ID_Declaration.";
+      }
+    }
+
+    // -------- Hooks GRIST
+    grist.ready();
+
+    grist.onRecord(function(record){
+      CURRENT_RECORD = record || null;
+      logDbg("onRecord", {hasRecord: !!record});
+      render();
+    });
+
+    grist.onRecords(function(records){
+      CURRENT_RECORDS = Array.isArray(records) ? records : [];
+      logDbg("onRecords", {rows: CURRENT_RECORDS.length});
+      render();
+    });
+
+    window.addEventListener('error', function(ev){
+      logDbg("ERROR", {message: ev.message, stack: ev.error&&ev.error.stack});
+    });
+
+    // vue vide de départ
+    render();
+  </script>
+</body>
+</html>
